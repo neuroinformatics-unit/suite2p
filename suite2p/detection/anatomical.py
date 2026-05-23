@@ -114,11 +114,11 @@ def refine_masks(stats, patches, seeds, diam, Lyc, Lxc):
 def roi_detect(ops, mproj, mov, diameter=None, cellprob_threshold=0.0, flow_threshold=0.4,
                pretrained_model=None):
     pretrained_model = "cpsam" if pretrained_model is None else pretrained_model
-    # If diameter is 0, set to None for Cellpose automatic estimation
     if diameter == 0:
         diameter = None
     model = CellposeModel(pretrained_model=pretrained_model, gpu=True if core.use_gpu() else False)
-    # Call model.eval and handle both 3 and 4 return values for compatibility
+    if isinstance(mproj, list):
+        mproj = np.stack(mproj, axis=0)  # (2, H, W) for dual-channel
     eval_result = model.eval(mproj, diameter=diameter,
                        cellprob_threshold=cellprob_threshold,
                        flow_threshold=flow_threshold)
@@ -131,8 +131,8 @@ def roi_detect(ops, mproj, mov, diameter=None, cellprob_threshold=0.0, flow_thre
             median_diam = diams
     else:
         masks, flows, styles = eval_result
-        print(f"Estimating diameter from activity-based detection")
-        median_diam = estimate_diameter_from_activity(ops, mov)
+        median_diam = None  # Cellpose-SAM returns 3 values, no diameter
+        print("Cellpose-SAM returned 3 values, diameter set to None")
     
     shape = masks.shape
     _, masks = np.unique(np.int32(masks), return_inverse=True)
@@ -208,15 +208,68 @@ def select_rois(ops: Dict[str, Any], mov: np.ndarray, diameter=None):
         weights = 0.1 + np.clip(
             (mean_img - np.percentile(mean_img, 1)) /
             (np.percentile(mean_img, 99) - np.percentile(mean_img, 1)), 0, 1)
+    elif ops["anatomical_only"] == 5:
+        img_chan1 = np.log(np.maximum(1e-3, max_proj / np.maximum(1e-3, mean_img)))
+        weights = max_proj
+        if "meanImg_chan2" in ops:
+            img_chan2 = ops["meanImg_chan2"][ops["yrange"][0]:ops["yrange"][1],
+                                             ops["xrange"][0]:ops["xrange"][1]]
+            img = [img_chan1, img_chan2]
+        else:
+            img = img_chan1
+            print("no channel 2 mean image, using only channel 1 max image instead")
+    elif ops["anatomical_only"] == 6:
+        img_chan1 = mean_img
+        weights = 0.1 + np.clip(
+            (mean_img - np.percentile(mean_img, 1)) /
+            (np.percentile(mean_img, 99) - np.percentile(mean_img, 1)), 0, 1)
+        if "meanImg_chan2" in ops:
+            img_chan2 = ops["meanImg_chan2"][ops["yrange"][0]:ops["yrange"][1],
+                                             ops["xrange"][0]:ops["xrange"][1]]
+            img = [img_chan1, img_chan2]
+        else:
+            img = img_chan1
+            print("no channel 2 mean image, using only channel 1 mean image instead")
+    elif ops["anatomical_only"] == 7:
+        if "meanImgE" in ops:
+            img_chan1 = ops["meanImgE"][ops["yrange"][0]:ops["yrange"][1],
+                                        ops["xrange"][0]:ops["xrange"][1]]
+        else:
+            img_chan1 = mean_img
+            print("no enhanced mean image, using only channel 1 mean image instead")
+        weights = 0.1 + np.clip(
+            (mean_img - np.percentile(mean_img, 1)) /
+            (np.percentile(mean_img, 99) - np.percentile(mean_img, 1)), 0, 1)
+        if "meanImg_chan2" in ops:
+            img_chan2 = ops["meanImg_chan2"][ops["yrange"][0]:ops["yrange"][1],
+                                             ops["xrange"][0]:ops["xrange"][1]]
+            img = [img_chan1, img_chan2]
+        else:
+            img = img_chan1
+            print("no channel 2 mean image, using only channel 1 max image instead")
+    elif ops["anatomical_only"] == 8:
+        if "meanImg_chan2" in ops:
+            img = ops["meanImg_chan2"][ops["yrange"][0]:ops["yrange"][1],
+                                      ops["xrange"][0]:ops["xrange"][1]]
+        else:
+            img = mean_img
+            print("no channel 2 mean image, using only channel 1 max image instead")
+        weights = 0.1 + np.clip(
+            (mean_img - np.percentile(mean_img, 1)) /
+            (np.percentile(mean_img, 99) - np.percentile(mean_img, 1)), 0, 1)
     else:
         img = max_proj.copy()
         weights = max_proj
 
+    rescale = 1.0
     t0 = time.time()
     if diameter is not None:
         if isinstance(diameter, (list, np.ndarray)) and len(ops["diameter"]) > 1:
             rescale = diameter[1] / diameter[0]
-            img = cv2.resize(img, (Lxc, int(Lyc * rescale)))
+            if isinstance(img, list):
+                img = [cv2.resize(i, (Lxc, int(Lyc * rescale))) for i in img]
+            else:
+                img = cv2.resize(img, (Lxc, int(Lyc * rescale)))
         else:
             rescale = 1.0
             diameter = [diameter, diameter]
@@ -224,24 +277,36 @@ def select_rois(ops: Dict[str, Any], mov: np.ndarray, diameter=None):
             print("!NOTE! diameter set to %0.2f for cell detection with cellpose" %
                   diameter[1])
         else:
+            diameter = [0, 0]
             print(
                 "!NOTE! diameter set to 0 or None, diameter will be estimated by cellpose if possible"
             )
     else:
+        diameter = [0, 0]
         print(
             "!NOTE! diameter set to 0 or None, diameter will be estimated by cellpose if possible")
 
     if ops.get("spatial_hp_cp", 0):
-        img = np.clip(normalize99(img), 0, 1)
-        img -= gaussian_filter(img, diameter[1] * ops["spatial_hp_cp"])
+        if isinstance(img, list):
+            img = [
+                np.clip(normalize99(i), 0, 1) - gaussian_filter(np.clip(normalize99(i), 0, 1), diameter[1] * ops["spatial_hp_cp"])
+                for i in img
+            ]
+        else:
+            img = np.clip(normalize99(img), 0, 1)
+            img -= gaussian_filter(img, diameter[1] * ops["spatial_hp_cp"])
 
     masks, centers, median_diam, mask_diams = roi_detect(
         ops, img, mov, diameter=diameter[1], flow_threshold=ops["flow_threshold"],
         cellprob_threshold=ops["cellprob_threshold"],
         pretrained_model=ops["pretrained_model"])
     if rescale != 1.0:
-        masks = cv2.resize(masks, (Lxc, Lyc), interpolation=cv2.INTER_NEAREST)
-        img = cv2.resize(img, (Lxc, Lyc))
+        if isinstance(img, list):
+            masks = cv2.resize(masks, (Lxc, Lyc), interpolation=cv2.INTER_NEAREST)
+            img = [cv2.resize(i, (Lxc, Lyc)) for i in img][0]
+        else:
+            masks = cv2.resize(masks, (Lxc, Lyc), interpolation=cv2.INTER_NEAREST)
+            img = cv2.resize(img, (Lxc, Lyc))
     stats = masks_to_stats(masks, weights)
     print("Detected %d ROIs, %0.2f sec" % (len(stats), time.time() - t0))
 

@@ -129,7 +129,7 @@ def default_ops():
 
         # cell detection settings with cellpose (used if anatomical_only > 0)
         "anatomical_only":
-            0,  # run cellpose to get masks on 1: max_proj / mean_img; 2: mean_img; 3: mean_img enhanced, 4: max_proj
+            0,  # run cellpose to get masks on 1: max_proj / mean_img; 2: mean_img; 3: mean_img enhanced, 4: max_proj, 5: 1 + chan2; 6: 2 + chan2; 7: 3 + chan2; 8: chan2
         "diameter": 0,  # use diameter for cellpose, if 0 estimate diameter
         "cellprob_threshold": 0.0,  # cellprob_threshold for cellpose
         "flow_threshold": 0.4,  # flow_threshold for cellpose
