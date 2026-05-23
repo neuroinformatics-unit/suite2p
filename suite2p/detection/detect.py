@@ -169,9 +169,18 @@ def detection_wrapper(f_reg, mov=None, yrange=None, xrange=None, ops=default_ops
             )
             print("$ pip install cellpose")
         else:
-            print(">>>> CELLPOSE finding masks in " +
-                  ["max_proj / mean_img", "mean_img", "enhanced_mean_img", "max_proj"][
-                      int(ops["anatomical_only"]) - 1])
+            _mode_labels = {
+                4: "max_proj",
+                1: "max_proj / mean_img",
+                2: "mean_img",
+                3: "enhanced_mean_img",
+                5: "max_proj / mean_img + chan2",
+                6: "mean_img + chan2",
+                7: "enhanced_mean_img + chan2",
+                8: "chan2",
+            }
+
+            print(">>>> CELLPOSE finding masks in " + _mode_labels.get(ops["anatomical_only"], "max_proj"))
             stat = anatomical.select_rois(ops=ops, mov=mov,
                                           diameter=ops.get("diameter", None))
     else:
